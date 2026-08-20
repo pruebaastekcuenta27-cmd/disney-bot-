@@ -32,7 +32,7 @@ user_state = {}
 TOKEN = os.getenv("TELEGRAM_TOKEN")
 CREDITOS_INICIALES = 3
 
-def buscar_codigo_correo(correo):
+def buscar_codigo_yopmail(correo):
     try:
         partes = correo.split("@")
         if len(partes) != 2:
@@ -40,24 +40,50 @@ def buscar_codigo_correo(correo):
         user_name = partes[0].strip()
         
         session = requests.Session()
-        session.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+        session.headers.update({
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+        })
         
-        # Consultar la bandeja general basada en el nombre de usuario sin importar la extensión
-        session.get(f"https://yopmail.com/en/inbox?login={user_name}")
-        response = session.get(f"https://yopmail.com/en/maillist?d={user_name}&p=1")
+        # Consultar la versión móvil/HTML ligera de YOPmail
+        url_box = f"https://html.yopmail.com/box.php?login={user_name}"
+        response = session.get(url_box)
         
+        if response.status_code != 200:
+            return None
+
         soup = BeautifulSoup(response.text, "html.parser")
-        mails = soup.find_all("div", class_="m")
         
-        for mail in mails:
-            texto_mail = mail.get_text()
-            # Busca códigos de verificación de 4 a 6 dígitos
-            match = re.search(r"\b(\d{4,6})\b", texto_mail)
+        # Buscar los enlaces de los correos dentro de la bandeja ligera
+        links = soup.find_all("a", href=True)
+        mail_links = [link['href'] for link in links if "mail.php?id=" in link['href']]
+        
+        if mail_links:
+            # Tomar el correo más reciente (el primero de la lista)
+            latest_mail_link = mail_links[0]
+            if not latest_mail_link.startswith("http"):
+                latest_mail_link = f"https://html.yopmail.com/{latest_mail_link}"
+            
+            # Entrar al contenido del correo de Disney
+            mail_response = session.get(latest_mail_link)
+            mail_soup = BeautifulSoup(mail_response.text, "html.parser")
+            
+            # Extraer todo el texto del correo
+            texto_correo = mail_soup.get_text()
+            
+            # Buscar un código de 4 a 6 dígitos en el mensaje
+            match = re.search(r"\b(\d{4,6})\b", texto_correo)
             if match:
                 return match.group(1)
+
+        # Respaldo: Buscar directamente en todo el texto de la bandeja si el enlace directo falla
+        texto_bandeja = soup.get_text()
+        match_general = re.search(r"\b(\d{4,6})\b", texto_bandeja)
+        if match_general:
+            return match_general.group(1)
+
         return None
     except Exception as e:
-        logger.error(f"Error leyendo el buzón: {e}")
+        logger.error(f"Error leyendo el contenido de YOPmail: {e}")
         return None
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -86,26 +112,26 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.edit_text("❌ Sin créditos.")
             return
         user_state[user_id] = "esperando_correo"
-        await query.message.edit_text("📧 Envía tu correo temporal completo (con cualquier extensión):")
+        await query.message.edit_text("📧 Envía tu correo de YOPmail (ej: `tucorreo@yopmail.com`):", parse_mode="Markdown")
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     if user_state.get(user_id) == "esperando_correo":
         correo = update.message.text.strip()
         
-        if "@" not in correo:
-            await update.message.reply_text("❌ Envía un correo válido con '@'.")
+        if "@yopmail" not in correo.lower():
+            await update.message.reply_text("❌ Por favor, usa un correo de YOPmail.")
             return
 
-        await update.message.reply_text("⏳ Buscando código...")
+        await update.message.reply_text("⏳ Leyendo el correo de Disney...")
         
-        codigo = buscar_codigo_correo(correo)
+        codigo = buscar_codigo_yopmail(correo)
         if codigo:
             user_credits[user_id] = user_credits.get(user_id, CREDITOS_INICIALES) - 1
             user_state.pop(user_id, None)
-            await update.message.reply_text(f"✅ ¡Código encontrado!\n\nCódigo: **{codigo}**", parse_mode="Markdown")
+            await update.message.reply_text(f"✅ **¡Código encontrado!**\n\nCódigo: **{codigo}**", parse_mode="Markdown")
         else:
-            await update.message.reply_text("❌ No encontré mensajes nuevos en ese buzón. Asegúrate de pedir el código en Disney antes de enviarlo aquí.")
+            await update.message.reply_text("❌ No pude extraer el código del mensaje. Vuelve a intentarlo en un momento.")
             user_state.pop(user_id, None)
 
 if __name__ == "__main__":
