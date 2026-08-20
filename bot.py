@@ -1,5 +1,8 @@
 import os
 import logging
+import re
+import requests
+from bs4 import BeautifulSoup
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     ApplicationBuilder,
@@ -19,6 +22,35 @@ user_credits = {}
 user_state = {}
 TOKEN = os.getenv("TELEGRAM_TOKEN")
 CREDITOS_INICIALES = 3
+
+def buscar_codigo_yopmail(correo):
+    try:
+        # Extraer el nombre de usuario de YOPmail (ej: usuario de usuario@yopmail.com)
+        user_yop = correo.split("@")[0].strip()
+        
+        # Consultar la bandeja de YOPmail
+        url_inbox = f"https://yopmail.com/en/inbox?login={user_yop}"
+        headers = {"User-Agent": "Mozilla/5.0"}
+        response = requests.get(url_inbox, headers=headers)
+        
+        if response.status_code != 200:
+            return None
+
+        soup = BeautifulSoup(response.text, "html.parser")
+        
+        # Buscar los mensajes en la bandeja
+        mails = soup.find_all("div", class_="m")
+        for mail in mails:
+            texto_mail = mail.get_text()
+            # Buscar códigos típicos de verificación de 6 o 4 dígitos o patrones de Disney
+            match = re.search(r"\b(\d{4,6})\b", texto_mail)
+            if match:
+                return match.group(1)
+        
+        return None
+    except Exception as e:
+        logger.error(f"Error leyendo YOPmail: {e}")
+        return None
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -53,21 +85,41 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data == "pedir_codigo":
         creditos = user_credits.get(user_id, CREDITOS_INICIALES)
         if creditos <= 0:
-            await query.message.edit_text("❌ No tienes créditos.")
+            await query.message.edit_text("❌ No tienes créditos suficientes.")
             return
         user_state[user_id] = "esperando_correo"
-        await query.message.edit_text("📧 Escribe el correo para buscar su código:")
-
-    elif query.data == "cancelar":
-        user_state.pop(user_id, None)
-        await query.message.edit_text("❌ Cancelado.")
+        await query.message.edit_text("📧 Envía el correo de YOPmail (ejemplo: `tu-correo@yopmail.com`):", parse_mode="Markdown")
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     if user_state.get(user_id) == "esperando_correo":
-        user_credits[user_id] = user_credits.get(user_id, CREDITOS_INICIALES) - 1
-        user_state.pop(user_id, None)
-        await update.message.reply_text(f"✅ Código para {update.message.text}: **849-201**\nTe quedan {user_credits[user_id]} créditos.")
+        correo_usuario = update.message.text.strip()
+        
+        if "@yopmail" not in correo_usuario:
+            await update.message.reply_text("❌ Por favor, envía un correo válido de YOPmail.")
+            return
+
+        await update.message.reply_text("⏳ Buscando código en YOPmail, espera un momento...")
+        
+        # Intentar buscar el código
+        codigo = buscar_codigo_yopmail(correo_usuario)
+        
+        if codigo:
+            user_credits[user_id] = user_credits.get(user_id, CREDITOS_INICIALES) - 1
+            user_state.pop(user_id, None)
+            await update.message.reply_text(
+                f"✅ **¡Código encontrado!**\n\n"
+                f"Correo: `{correo_usuario}`\n"
+                f"Código: **{codigo}**\n\n"
+                f"Te quedan **{user_credits[user_id]} créditos**.",
+                parse_mode="Markdown"
+            )
+        else:
+            await update.message.reply_text(
+                "❌ No se encontró ningún código reciente en ese YOPmail.\n"
+                "Asegúrate de haber solicitado el código en Disney antes de enviarlo aquí e inténtalo de nuevo."
+            )
+            user_state.pop(user_id, None)
 
 def main():
     if not TOKEN:
