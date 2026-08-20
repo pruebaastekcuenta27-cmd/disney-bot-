@@ -2,7 +2,6 @@ import os
 import sys
 import subprocess
 
-# Auto-instalar dependencias si no están presentes en Render
 try:
     import requests
     from bs4 import BeautifulSoup
@@ -35,31 +34,30 @@ CREDITOS_INICIALES = 3
 
 def buscar_codigo_correo(correo):
     try:
-        # Extraer usuario y dominio
         partes = correo.split("@")
         if len(partes) != 2:
             return None
-        user_yop = partes[0].strip()
+        user_name = partes[0].strip()
         
         session = requests.Session()
-        session.headers.update({"User-Agent": "Mozilla/5.0"})
+        session.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
         
-        # YOPmail y sus dominios alternativos comparten el mismo backend de bandejas
-        session.get(f"https://yopmail.com/en/inbox?login={user_yop}")
-        response = session.get(f"https://yopmail.com/en/maillist?d={user_yop}&p=1")
+        # Consultar la bandeja general basada en el nombre de usuario sin importar la extensión
+        session.get(f"https://yopmail.com/en/inbox?login={user_name}")
+        response = session.get(f"https://yopmail.com/en/maillist?d={user_name}&p=1")
         
         soup = BeautifulSoup(response.text, "html.parser")
         mails = soup.find_all("div", class_="m")
         
         for mail in mails:
             texto_mail = mail.get_text()
-            # Busca códigos de verificación típicos de 4 a 6 dígitos
+            # Busca códigos de verificación de 4 a 6 dígitos
             match = re.search(r"\b(\d{4,6})\b", texto_mail)
             if match:
                 return match.group(1)
         return None
     except Exception as e:
-        logger.error(f"Error leyendo la bandeja: {e}")
+        logger.error(f"Error leyendo el buzón: {e}")
         return None
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -88,7 +86,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.edit_text("❌ Sin créditos.")
             return
         user_state[user_id] = "esperando_correo"
-        await query.message.edit_text("📧 Envía tu correo temporal completo:")
+        await query.message.edit_text("📧 Envía tu correo temporal completo (con cualquier extensión):")
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -107,7 +105,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user_state.pop(user_id, None)
             await update.message.reply_text(f"✅ ¡Código encontrado!\n\nCódigo: **{codigo}**", parse_mode="Markdown")
         else:
-            await update.message.reply_text("❌ No encontré ningún mensaje nuevo en ese buzón. Asegúrate de pedir el código en la plataforma antes de enviarlo aquí.")
+            await update.message.reply_text("❌ No encontré mensajes nuevos en ese buzón. Asegúrate de pedir el código en Disney antes de enviarlo aquí.")
             user_state.pop(user_id, None)
 
 if __name__ == "__main__":
