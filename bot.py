@@ -1,8 +1,18 @@
 import os
+import sys
+import subprocess
+
+# Auto-instalar dependencias si no están presentes en Render
+try:
+    import requests
+    from bs4 import BeautifulSoup
+except ImportError:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "requests", "beautifulsoup4"])
+    import requests
+    from bs4 import BeautifulSoup
+
 import logging
 import re
-import requests
-from bs4 import BeautifulSoup
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     ApplicationBuilder,
@@ -13,7 +23,6 @@ from telegram.ext import (
     filters,
 )
 
-# Configuración básica
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )
@@ -27,14 +36,10 @@ CREDITOS_INICIALES = 3
 def buscar_codigo_yopmail(correo):
     try:
         user_yop = correo.split("@")[0].strip()
-        # YOPmail necesita una sesión para ver la bandeja
         session = requests.Session()
         session.headers.update({"User-Agent": "Mozilla/5.0"})
         
-        # Primero entrar a la bandeja
         session.get(f"https://yopmail.com/en/inbox?login={user_yop}")
-        
-        # Petición a la lista de mensajes
         response = session.get(f"https://yopmail.com/en/maillist?d={user_yop}&p=1")
         
         soup = BeautifulSoup(response.text, "html.parser")
@@ -42,7 +47,6 @@ def buscar_codigo_yopmail(correo):
         
         for mail in mails:
             texto_mail = mail.get_text()
-            # Busca números de 4 a 6 dígitos
             match = re.search(r"\b(\d{4,6})\b", texto_mail)
             if match:
                 return match.group(1)
