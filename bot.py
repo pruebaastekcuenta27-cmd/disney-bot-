@@ -33,12 +33,18 @@ user_state = {}
 TOKEN = os.getenv("TELEGRAM_TOKEN")
 CREDITOS_INICIALES = 3
 
-def buscar_codigo_yopmail(correo):
+def buscar_codigo_correo(correo):
     try:
-        user_yop = correo.split("@")[0].strip()
+        # Extraer usuario y dominio
+        partes = correo.split("@")
+        if len(partes) != 2:
+            return None
+        user_yop = partes[0].strip()
+        
         session = requests.Session()
         session.headers.update({"User-Agent": "Mozilla/5.0"})
         
+        # YOPmail y sus dominios alternativos comparten el mismo backend de bandejas
         session.get(f"https://yopmail.com/en/inbox?login={user_yop}")
         response = session.get(f"https://yopmail.com/en/maillist?d={user_yop}&p=1")
         
@@ -47,12 +53,13 @@ def buscar_codigo_yopmail(correo):
         
         for mail in mails:
             texto_mail = mail.get_text()
+            # Busca códigos de verificación típicos de 4 a 6 dígitos
             match = re.search(r"\b(\d{4,6})\b", texto_mail)
             if match:
                 return match.group(1)
         return None
     except Exception as e:
-        logger.error(f"Error en YOPmail: {e}")
+        logger.error(f"Error leyendo la bandeja: {e}")
         return None
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -81,21 +88,26 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.edit_text("❌ Sin créditos.")
             return
         user_state[user_id] = "esperando_correo"
-        await query.message.edit_text("📧 Envía el correo (ej: nombre@yopmail.com):")
+        await query.message.edit_text("📧 Envía tu correo temporal completo:")
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     if user_state.get(user_id) == "esperando_correo":
         correo = update.message.text.strip()
-        await update.message.reply_text("⏳ Buscando...")
         
-        codigo = buscar_codigo_yopmail(correo)
+        if "@" not in correo:
+            await update.message.reply_text("❌ Envía un correo válido con '@'.")
+            return
+
+        await update.message.reply_text("⏳ Buscando código...")
+        
+        codigo = buscar_codigo_correo(correo)
         if codigo:
             user_credits[user_id] = user_credits.get(user_id, CREDITOS_INICIALES) - 1
             user_state.pop(user_id, None)
-            await update.message.reply_text(f"✅ Código: **{codigo}**", parse_mode="Markdown")
+            await update.message.reply_text(f"✅ ¡Código encontrado!\n\nCódigo: **{codigo}**", parse_mode="Markdown")
         else:
-            await update.message.reply_text("❌ No encontré nada. Intenta de nuevo.")
+            await update.message.reply_text("❌ No encontré ningún mensaje nuevo en ese buzón. Asegúrate de pedir el código en la plataforma antes de enviarlo aquí.")
             user_state.pop(user_id, None)
 
 if __name__ == "__main__":
