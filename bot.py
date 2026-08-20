@@ -13,6 +13,7 @@ from telegram.ext import (
     filters,
 )
 
+# Configuración básica
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )
@@ -25,52 +26,43 @@ CREDITOS_INICIALES = 3
 
 def buscar_codigo_yopmail(correo):
     try:
-        # Extraer el nombre de usuario de YOPmail (ej: usuario de usuario@yopmail.com)
         user_yop = correo.split("@")[0].strip()
+        # YOPmail necesita una sesión para ver la bandeja
+        session = requests.Session()
+        session.headers.update({"User-Agent": "Mozilla/5.0"})
         
-        # Consultar la bandeja de YOPmail
-        url_inbox = f"https://yopmail.com/en/inbox?login={user_yop}"
-        headers = {"User-Agent": "Mozilla/5.0"}
-        response = requests.get(url_inbox, headers=headers)
+        # Primero entrar a la bandeja
+        session.get(f"https://yopmail.com/en/inbox?login={user_yop}")
         
-        if response.status_code != 200:
-            return None
-
+        # Petición a la lista de mensajes
+        response = session.get(f"https://yopmail.com/en/maillist?d={user_yop}&p=1")
+        
         soup = BeautifulSoup(response.text, "html.parser")
-        
-        # Buscar los mensajes en la bandeja
         mails = soup.find_all("div", class_="m")
+        
         for mail in mails:
             texto_mail = mail.get_text()
-            # Buscar códigos típicos de verificación de 6 o 4 dígitos o patrones de Disney
+            # Busca números de 4 a 6 dígitos
             match = re.search(r"\b(\d{4,6})\b", texto_mail)
             if match:
                 return match.group(1)
-        
         return None
     except Exception as e:
-        logger.error(f"Error leyendo YOPmail: {e}")
+        logger.error(f"Error en YOPmail: {e}")
         return None
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    user_id = user.id
-
+    user_id = update.effective_user.id
     if user_id not in user_credits:
         user_credits[user_id] = CREDITOS_INICIALES
 
     keyboard = [
-        [InlineKeyboardButton("🎟️ Pedir Código de Disney", callback_data="pedir_codigo")],
-        [InlineKeyboardButton("💎 Ver Mis Créditos", callback_data="ver_creditos")],
+        [InlineKeyboardButton("🎟️ Pedir Código", callback_data="pedir_codigo")],
+        [InlineKeyboardButton("💎 Mis Créditos", callback_data="ver_creditos")],
     ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
-
     await update.message.reply_text(
-        f"¡Hola **{user.first_name}**! Bienvenido.\n\n"
-        f"Tienes **{user_credits[user_id]} créditos** disponibles.\n"
-        "Selecciona una opción:",
-        reply_markup=reply_markup,
-        parse_mode="Markdown",
+        f"¡Hola! Tienes {user_credits[user_id]} créditos.",
+        reply_markup=InlineKeyboardMarkup(keyboard)
     )
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -79,57 +71,32 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = query.from_user.id
 
     if query.data == "ver_creditos":
-        creditos = user_credits.get(user_id, CREDITOS_INICIALES)
-        await query.message.edit_text(f"💎 **Tu saldo actual:** {creditos} créditos.")
-
+        await query.message.edit_text(f"💎 Saldo: {user_credits.get(user_id, CREDITOS_INICIALES)} créditos.")
     elif query.data == "pedir_codigo":
-        creditos = user_credits.get(user_id, CREDITOS_INICIALES)
-        if creditos <= 0:
-            await query.message.edit_text("❌ No tienes créditos suficientes.")
+        if user_credits.get(user_id, 0) <= 0:
+            await query.message.edit_text("❌ Sin créditos.")
             return
         user_state[user_id] = "esperando_correo"
-        await query.message.edit_text("📧 Envía el correo de YOPmail (ejemplo: `tu-correo@yopmail.com`):", parse_mode="Markdown")
+        await query.message.edit_text("📧 Envía el correo (ej: nombre@yopmail.com):")
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     if user_state.get(user_id) == "esperando_correo":
-        correo_usuario = update.message.text.strip()
+        correo = update.message.text.strip()
+        await update.message.reply_text("⏳ Buscando...")
         
-        if "@yopmail" not in correo_usuario:
-            await update.message.reply_text("❌ Por favor, envía un correo válido de YOPmail.")
-            return
-
-        await update.message.reply_text("⏳ Buscando código en YOPmail, espera un momento...")
-        
-        # Intentar buscar el código
-        codigo = buscar_codigo_yopmail(correo_usuario)
-        
+        codigo = buscar_codigo_yopmail(correo)
         if codigo:
             user_credits[user_id] = user_credits.get(user_id, CREDITOS_INICIALES) - 1
             user_state.pop(user_id, None)
-            await update.message.reply_text(
-                f"✅ **¡Código encontrado!**\n\n"
-                f"Correo: `{correo_usuario}`\n"
-                f"Código: **{codigo}**\n\n"
-                f"Te quedan **{user_credits[user_id]} créditos**.",
-                parse_mode="Markdown"
-            )
+            await update.message.reply_text(f"✅ Código: **{codigo}**", parse_mode="Markdown")
         else:
-            await update.message.reply_text(
-                "❌ No se encontró ningún código reciente en ese YOPmail.\n"
-                "Asegúrate de haber solicitado el código en Disney antes de enviarlo aquí e inténtalo de nuevo."
-            )
+            await update.message.reply_text("❌ No encontré nada. Intenta de nuevo.")
             user_state.pop(user_id, None)
 
-def main():
-    if not TOKEN:
-        logger.error("No se encontró el TOKEN.")
-        return
-    application = ApplicationBuilder().token(TOKEN).build()
-    application.add_handler(CommandHandler("start", start))
-    application.add_handler(CallbackQueryHandler(button_handler))
-    application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_message))
-    application.run_polling()
-
 if __name__ == "__main__":
-    main()
+    app = ApplicationBuilder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_message))
+    app.run_polling()
