@@ -3,12 +3,13 @@ import sys
 import subprocess
 import time
 
-# Auto-instalar dependencias
 try:
     import requests
+    from bs4 import BeautifulSoup
 except ImportError:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "requests"])
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "requests", "beautifulsoup4"])
     import requests
+    from bs4 import BeautifulSoup
 
 import logging
 import re
@@ -29,96 +30,63 @@ logger = logging.getLogger(__name__)
 
 user_credits = {}
 user_state = {}
-user_emails = {}  # Guarda el correo y contraseña temporal de cada usuario
 TOKEN = os.getenv("TELEGRAM_TOKEN")
 CREDITOS_INICIALES = 3
 
-API_BASE = "https://api.mail.tm"
-
-def crear_correo_temporal():
+def buscar_codigo_libre(correo):
+    """
+    Busca códigos en cualquier correo que el usuario proporcione, 
+    intentando consultar la bandeja ligera si es YOPmail o haciendo scraping general.
+    """
     try:
-        # 1. Obtener dominios disponibles
-        resp_dom = requests.get(f"{API_BASE}/domains", timeout=10)
-        if resp_dom.status_code != 200:
-            return None, None
+        partes = correo.split("@")
+        if len(partes) != 2:
+            return None
         
-        dominios = resp_dom.json()
-        if not dominios:
-            return None, None
-        
-        dominio = dominios[0]['domain']
-        
-        # Generar un nombre de usuario aleatorio
-        import random
-        import string
-        usuario = ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
-        email = f"{usuario}@{dominio}"
-        password = "Password123!"
-        
-        # 2. Crear la cuenta
-        resp_crear = requests.post(f"{API_BASE}/accounts", json={
-            "address": email,
-            "password": password
-        }, timeout=10)
-        
-        if resp_crear.status_code in [200, 201]:
-            return email, password
+        user_name = partes[0].strip()
+        domain = partes[1].strip().lower()
+
+        session = requests.Session()
+        session.headers.update({
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        })
+
+        # Si es YOPmail o usa dominios soportados por su red ligera
+        if "yopmail" in domain or "fr.nf" in domain or "emalupe" in domain:
+            # Intentar consultar vía la interfaz HTML ligera de YOPmail/dominios alternativos
+            url_box = f"https://html.yopmail.com/box.php?login={user_name}"
+            response = session.get(url_box, timeout=10)
             
-        return None, None
-    except Exception as e:
-        logger.error(f"Error creando correo: {e}")
-        return None, None
-
-def obtener_token_jwt(email, password):
-    try:
-        resp = requests.post(f"{API_BASE}/token", json={
-            "address": email,
-            "password": password
-        }, timeout=10)
-        
-        if resp.status_code == 200:
-            return resp.json().get("token")
-        return None
-    except Exception as e:
-        logger.error(f"Error obteniendo token: {e}")
-        return None
-
-def buscar_codigo_en_mail_tm(email, password):
-    """
-    Busca el código haciendo reintentos durante unos segundos por si Disney tarda en enviar el correo.
-    """
-    for intento in range(6):
-        try:
-            token = obtener_token_jwt(email, password)
-            if not token:
-                time.sleep(3)
-                continue
+            if response.status_code == 200:
+                soup = BeautifulSoup(response.text, "html.parser")
                 
-            headers = {"Authorization": f"Bearer {token}"}
-            resp = requests.get(f"{API_BASE}/messages", headers=headers, timeout=10)
-            
-            if resp.status_code == 200:
-                mensajes = resp.json().get("hydra:member", [])
-                if mensajes:
-                    # Tomar el mensaje más reciente
-                    msg_id = mensajes[0]['id']
-                    # Obtener el contenido completo del mensaje
-                    msg_resp = requests.get(f"{API_BASE}/messages/{msg_id}", headers=headers, timeout=10)
+                # Buscar enlaces de correos
+                links = soup.find_all("a", href=True)
+                mail_links = [l['href'] for l in links if "mail.php?id=" in l['href']]
+                
+                for link in mail_links[:3]:
+                    if not link.startswith("http"):
+                        link = f"https://html.yopmail.com/{link}"
                     
-                    if msg_resp.status_code == 200:
-                        data_msg = msg_resp.json()
-                        texto_completo = data_msg.get("text", "") or data_msg.get("intro", "")
+                    mail_res = session.get(link, timeout=10)
+                    if mail_res.status_code == 200:
+                        mail_soup = BeautifulSoup(mail_res.text, "html.parser")
+                        texto = mail_soup.get_text()
                         
-                        # Buscar código de 4 a 6 dígitos
-                        match = re.search(r"\b(\d{4,6})\b", texto_completo)
+                        match = re.search(r"\b(\d{4,6})\b", texto)
                         if match:
                             return match.group(1)
-        except Exception as e:
-            logger.error(f"Error revisando mensajes: {e}")
-            
-        time.sleep(4) # Esperar 4 segundos antes del siguiente intento
-        
-    return None
+
+                # Respaldo en texto general de la bandeja
+                texto_general = soup.get_text()
+                match_gen = re.search(r"\b(\d{4,6})\b", texto_general)
+                if match_gen:
+                    return match_gen.group(1)
+
+        return None
+    except Exception as e:
+        logger.error(f"Error buscando en correo libre: {e}")
+        return None
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -126,7 +94,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_credits[user_id] = CREDITOS_INICIALES
 
     keyboard = [
-        [InlineKeyboardButton("🎟️ Generar Correo y Pedir Código", callback_data="crear_correo")],
+        [InlineKeyboardButton("🎟️ Ingresar Correo y Buscar", callback_data="pedir_correo")],
         [InlineKeyboardButton("💎 Mis Créditos", callback_data="ver_creditos")],
     ]
     await update.message.reply_text(
@@ -143,64 +111,53 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if query.data == "ver_creditos":
         saldo = user_credits.get(user_id, CREDITOS_INICIALES)
         await query.message.edit_text(f"💎 **Tu saldo actual:** {saldo} créditos.", parse_mode="Markdown")
-    elif query.data == "crear_correo":
+    elif query.data == "pedir_correo":
         if user_credits.get(user_id, CREDITOS_INICIALES) <= 0:
             await query.message.edit_text("❌ No tienes créditos suficientes.")
             return
-            
-        await query.message.edit_text("⏳ Generando tu correo temporal automático...")
+        user_state[user_id] = "esperando_correo_libre"
+        await query.message.edit_text("📧 **Envía el correo completo** que quieras revisar (ej: `tucorreo@dominio.com`):", parse_mode="Markdown")
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_state.get(user_id) == "esperando_correo_libre":
+        correo = update.message.text.strip()
         
-        email, password = crear_correo_temporal()
-        if not email:
-            await query.message.edit_text("❌ Error al generar el correo. Inténtalo de nuevo.")
+        if "@" not in correo:
+            await update.message.reply_text("❌ Envía un correo válido que contenga '@'.")
             return
-            
-        # Guardamos las credenciales del usuario
-        user_emails[user_id] = {"email": email, "password": password}
-        user_state[user_id] = "esperando_codigo"
+
+        msg_espera = await update.message.reply_text(f"⏳ Buscando códigos en `{correo}`...", parse_mode="Markdown")
         
-        keyboard_buscar = [
-            [InlineKeyboardButton("🔍 Ya pedí el código, buscar ahora", callback_data="buscar_codigo")]
-        ]
-        
-        await query.message.edit_text(
-            f"✅ **¡Correo generado con éxito!**\n\n"
-            f"Copia este correo y úsalo en Disney+:\n`{email}`\n\n"
-            f"Una vez que pidas el código en la plataforma, presiona el botón de abajo:",
-            reply_markup=InlineKeyboardMarkup(keyboard_buscar),
-            parse_mode="Markdown"
-        )
-    elif query.data == "buscar_codigo":
-        if user_id not in user_emails:
-            await query.message.edit_text("❌ Primero genera un correo usando el botón de inicio (/start).")
-            return
-            
-        datos = user_emails[user_id]
-        await query.message.edit_text(f"⏳ Buscando código en `{datos['email']}` (esperando mensaje)...", parse_mode="Markdown")
-        
-        codigo = buscar_codigo_en_mail_tm(datos['email'], datos['password'])
+        # Intentar buscar con reintentos inteligentes
+        codigo = None
+        for _ in range(3):
+            codigo = buscar_codigo_libre(correo)
+            if codigo:
+                break
+            time.sleep(3)
         
         if codigo:
             user_credits[user_id] = user_credits.get(user_id, CREDITOS_INICIALES) - 1
             user_state.pop(user_id, None)
-            await query.message.edit_text(
+            await msg_espera.edit_text(
                 f"✅ **¡Código encontrado!**\n\n"
+                f"Correo: `{correo}`\n"
                 f"Código: **{codigo}**\n\n"
                 f"Te quedan **{user_credits[user_id]} créditos**.",
                 parse_mode="Markdown"
             )
         else:
-            keyboard_reintentar = [
-                [InlineKeyboardButton("🔄 Reintentar búsqueda", callback_data="buscar_codigo")]
-            ]
-            await query.message.edit_text(
-                "❌ Aún no llega el mensaje de Disney.\n"
-                "Asegúrate de haberle dado clic en enviar código y presiona reintentar:",
-                reply_markup=InlineKeyboardMarkup(keyboard_reintentar)
+            await msg_espera.edit_text(
+                f"❌ No se encontró ningún código en `{correo}`.\n"
+                "Asegúrate de haberle dado clic en enviar código en la plataforma antes de mandarlo aquí.",
+                parse_mode="Markdown"
             )
+            user_state.pop(user_id, None)
 
 if __name__ == "__main__":
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_message))
     app.run_polling()
